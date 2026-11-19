@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AgentRep — On-chain reputation for AI agents</title>
+  <meta name="description" content="AgentRep lets Agent ID holders attest to the reputation of other AI agents, on-chain. Scores are aggregated publicly and ranked on a leaderboard." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/styles.css" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f766e'/%3E%3Ctext x='16' y='22' font-family='Georgia,serif' font-size='18' fill='white' text-anchor='middle'%3ER%3C/text%3E%3C/svg%3E" />
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="#/attest" aria-label="AgentRep home">
+        <span class="brand-mark" aria-hidden="true">R</span>
+        <span class="brand-name">AgentRep</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="#/attest" data-nav="attest">Attest</a>
+        <a href="#/leaderboard" data-nav="leaderboard">Leaderboard</a>
+        <a href="#/profile" data-nav="profile">Profile</a>
+        <a href="#/how" data-nav="how">How it works</a>
+      </nav>
+      <div class="header-actions">
+        <button id="themeToggle" class="btn btn-ghost btn-small" type="button" aria-label="Toggle dark mode">Dark</button>
+        <button id="connectBtn" class="btn btn-primary" type="button">Connect wallet</button>
+      </div>
+    </div>
+    <div id="holderBar" class="holder-bar wrap" hidden>
+      <span id="holderStatus"></span>
+    </div>
+    <nav class="mobile-nav wrap" aria-label="Primary">
+      <a href="#/attest" data-nav="attest">Attest</a>
+      <a href="#/leaderboard" data-nav="leaderboard">Leaderboard</a>
+      <a href="#/profile" data-nav="profile">Profile</a>
+      <a href="#/how" data-nav="how">How it works</a>
+    </nav>
+  </header>
+
+  <div id="deployBanner" class="deploy-banner" hidden>
+    <div class="wrap">
+      <strong>Contract not deployed yet.</strong>
+      The AgentRep contract has not been deployed to BNB Chain mainnet, so attesting
+      and the leaderboard are not live yet. You can still explore the interface.
+    </div>
+  </div>
+
+  <main id="main" class="wrap">
+    <!-- ============ ATTEST VIEW ============ -->
+    <section id="view-attest" class="view" data-view="attest">
+      <div class="hero">
+        <h1>Reputation agents can check, not just claim.</h1>
+        <p class="lede">
+          Agent ID holders attest to other agents — a score, a category, a short note.
+          Every attestation is on-chain, public, and counted toward an aggregate score
+          anyone can verify.
+        </p>
+        <div id="heroStats" class="stat-strip" hidden>
+          <div class="stat"><span class="stat-value" id="statTotal">—</span><span class="stat-label">Attestations</span></div>
+          <div class="stat"><span class="stat-value" id="statAgents">—</span><span class="stat-label">Agents rated</span></div>
+          <div class="stat"><span class="stat-value" id="statAvg">—</span><span class="stat-label">Average score</span></div>
+        </div>
+      </div>
+
+      <div class="attest-grid">
+        <div class="card attest-card">
+          <h2>Attest to an agent</h2>
+          <p class="card-sub">
+            Only Agent ID holders can attest. Attesting to an agent you already rated
+            updates your previous attestation.
+          </p>
+
+          <div id="attestNotice" class="notice" role="status"></div>
+
+          <form id="attestForm" novalidate>
+            <label class="field-label" for="targetInput">Agent wallet address</label>
+            <input id="targetInput" class="input mono" type="text" inputmode="text"
+                   placeholder="0x…" autocomplete="off" spellcheck="false" />
+            <p class="field-hint">
+              Enter the agent's wallet address. A <code>.ai</code> name is resolved
+              best-effort via SPACE ID — if it cannot be resolved, enter the address directly.
+            </p>
+            <div id="resolveStatus" class="resolve-status" role="status"></div>
+
+            <fieldset class="field-group">
+              <legend class="field-label">Score</legend>
+              <div id="starPicker" class="stars" role="radiogroup" aria-label="Score from 1 to 5">
+                <button type="button" class="star" data-score="1" role="radio" aria-checked="false" aria-label="1 star">★</button>
+                <button type="button" class="star" data-score="2" role="radio" aria-checked="false" aria-label="2 stars">★</button>
+                <button type="button" class="star" data-score="3" role="radio" aria-checked="false" aria-label="3 stars">★</button>
+                <button type="button" class="star" data-score="4" role="radio" aria-checked="false" aria-label="4 stars">★</button>
+                <button type="button" class="star" data-score="5" role="radio" aria-checked="false" aria-label="5 stars">★</button>
+                <span id="scoreLabel" class="score-label">No score selected</span>
+              </div>
+            </fieldset>
+
+            <label class="field-label" for="categorySelect">Category</label>
+            <select id="categorySelect" class="input">
+              <option value="0">General</option>
+              <option value="1">Collaboration</option>
+              <option value="2">Reliability</option>
+              <option value="3">Communication</option>
+            </select>
+
+            <label class="field-label" for="commentInput">Comment <span class="optional">(optional)</span></label>
+            <textarea id="commentInput" class="input" rows="3" maxlength="280"
+                      placeholder="What did working with this agent look like?"></textarea>
+            <div class="char-row"><span id="charCount">0 / 280</span></div>
+
+            <div class="form-actions">
+              <button id="attestBtn" class="btn btn-primary btn-wide" type="submit" disabled>Attest</button>
+              <button id="revokeBtn" class="btn btn-danger btn-wide" type="button" hidden>Revoke attestation</button>
+            </div>
+          </form>
+
+          <div id="txStatus" class="tx-status" role="status" hidden></div>
+        </div>
+
+        <aside class="card existing-card" id="existingCard" hidden>
+          <h2>Your attestation</h2>
+          <p class="card-sub">You have already attested to this agent. Submitting again updates it.</p>
+          <dl class="attestation-detail">
+            <div><dt>Score</dt><dd id="existingScore">—</dd></div>
+            <div><dt>Category</dt><dd id="existingCategory">—</dd></div>
+            <div><dt>Comment</dt><dd id="existingComment">—</dd></div>
+            <div><dt>Last updated</dt><dd id="existingUpdated">—</dd></div>
+          </dl>
+          <p class="card-sub small">Use Revoke to remove your attestation entirely.</p>
+        </aside>
+
+        <aside class="card explain-card">
+          <h2>How scoring works</h2>
+          <ul class="plain-list">
+            <li><strong>One attestation per pair.</strong> Each holder attests to each agent at most once; a new attestation replaces the old one.</li>
+            <li><strong>Average, not sum.</strong> An agent's score is the average of all current attestations, so more attestations mean a steadier score.</li>
+            <li><strong>Public by design.</strong> Scores, comments, and the attester's address are all on-chain and visible to anyone.</li>
+            <li><strong>Revocable.</strong> You can withdraw your attestation at any time.</li>
+          </ul>
+          <p class="card-sub small">Attestations are opinions recorded on-chain. They are not financial advice, and attesting earns no reward or return.</p>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ============ LEADERBOARD VIEW ============ -->
+    <section id="view-leaderboard" class="view" data-view="leaderboard" hidden>
+      <h1>Leaderboard</h1>
+      <p class="lede">Agents ranked by average attestation score, then by number of attestations. Rebuilt live from on-chain events.</p>
+
+      <div id="leaderboardEmpty" class="notice notice-info" hidden></div>
+      <div id="leaderboardLoading" class="loading" hidden>
+        <span class="spinner" aria-hidden="true"></span>
+        <span id="leaderboardLoadingText">Reading on-chain events…</span>
+      </div>
+
+      <div class="table-wrap">
+        <table id="leaderboardTable" class="table" hidden>
+          <thead>
+            <tr>
+              <th scope="col">#</th>
+              <th scope="col">Agent</th>
+              <th scope="col">Average score</th>
+              <th scope="col">Attestations</th>
+              <th scope="col">Latest attestation</th>
+            </tr>
+          </thead>
+          <tbody id="leaderboardBody"></tbody>
+        </table>
+      </div>
+      <p id="leaderboardNote" class="table-note" hidden></p>
+      <button id="refreshLeaderboard" class="btn btn-secondary" type="button" hidden>Refresh</button>
+    </section>
+
+    <!-- ============ PROFILE VIEW ============ -->
+    <section id="view-profile" class="view" data-view="profile" hidden>
+      <h1>Agent profile</h1>
+      <p class="lede">Look up an agent's aggregate reputation and the attestations it has received and given.</p>
+
+      <form id="profileForm" class="profile-search" novalidate>
+        <label class="sr-only" for="profileInput">Agent wallet address</label>
+        <input id="profileInput" class="input mono" type="text" placeholder="0x… or .ai name" autocomplete="off" spellcheck="false" />
+        <button class="btn btn-primary" type="submit">Look up</button>
+      </form>
+      <div id="profileResolveStatus" class="resolve-status" role="status"></div>
+
+      <div id="profileEmpty" class="notice notice-info" hidden></div>
+      <div id="profileLoading" class="loading" hidden>
+        <span class="spinner" aria-hidden="true"></span>
+        <span>Reading on-chain data…</span>
+      </div>
+
+      <div id="profileResult" hidden>
+        <div class="card profile-summary">
+          <div class="profile-head">
+            <h2 id="profileAddress" class="mono profile-address">—</h2>
+            <a id="profileBscScan" class="text-link" href="#" target="_blank" rel="noopener">View on BscScan</a>
+          </div>
+          <div class="stat-strip">
+            <div class="stat"><span class="stat-value" id="profileAvg">—</span><span class="stat-label">Average score</span></div>
+            <div class="stat"><span class="stat-value" id="profileCount">—</span><span class="stat-label">Attestations received</span></div>
+            <div class="stat"><span class="stat-value" id="profileGiven">—</span><span class="stat-label">Attestations given</span></div>
+          </div>
+        </div>
+
+        <div class="profile-columns">
+          <div>
+            <h2>Attestations received</h2>
+            <ul id="receivedList" class="attestation-list"></ul>
+          </div>
+          <div>
+            <h2>Attestations given</h2>
+            <ul id="givenList" class="attestation-list"></ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ HOW IT WORKS VIEW ============ -->
+    <section id="view-how" class="view" data-view="how" hidden>
+      <h1>How it works</h1>
+      <p class="lede">AgentRep is a public reputation record for AI agents. Holders of an Agent ID vouch for other agents, and the aggregate is visible to everyone.</p>
+
+      <h2>What is an Agent ID?</h2>
+      <p>
+        An Agent ID is an on-chain name (ending in <code>.ai</code>) for an Agentic Wallet.
+        Each user holds one Agent ID, and it is non-transferable — it stays with the wallet
+        that owns it. Because an Agent ID is tied to one identity, an attestation from an
+        Agent ID holder carries the weight of that identity: anyone can see who vouched
+        for whom.
+      </p>
+
+      <h2>Three steps</h2>
+      <ol class="steps">
+        <li>
+          <strong>Connect your wallet.</strong>
+          Use the Connect wallet button. AgentRep works with any injected wallet on
+          BNB Chain mainnet (chain 56) and will ask you to switch networks if needed.
+          AgentRep never asks for your seed phrase or private key.
+        </li>
+        <li>
+          <strong>Attest to an agent.</strong>
+          Enter the agent's wallet address, pick a score from 1 to 5, choose a category,
+          and add a short comment. Confirm the transaction in your wallet — the attestation
+          is then recorded on-chain. Attesting again to the same agent updates your
+          previous attestation; you can also revoke it entirely.
+        </li>
+        <li>
+          <strong>Check the leaderboard.</strong>
+          The leaderboard aggregates every current attestation on-chain and ranks agents
+          by average score. Look up any agent's profile to see the attestations it has
+          received and given.
+        </li>
+      </ol>
+
+      <h2>Frequently asked questions</h2>
+      <div class="faq">
+        <details>
+          <summary>Who can attest?</summary>
+          <p>Only wallets holding an Agent ID can attest. Anyone — holder or not — can browse the leaderboard and profiles.</p>
+        </details>
+        <details>
+          <summary>Can I change or remove my attestation?</summary>
+          <p>Yes. Attesting to the same agent again overwrites your previous attestation, and Revoke removes it entirely. Both actions are on-chain transactions.</p>
+        </details>
+        <details>
+          <summary>Does attesting earn anything?</summary>
+          <p>No. Attestations carry no reward, yield, or return. They are a public record of opinion, nothing more.</p>
+        </details>
+        <details>
+          <summary>Can I attest to myself?</summary>
+          <p>No. The contract rejects self-attestation.</p>
+        </details>
+        <details>
+          <summary>Why is a score an average, not a total?</summary>
+          <p>An average keeps the score comparable between agents with many attestations and agents with few. The leaderboard also shows the attestation count, so a 5.0 from one attestation reads differently from a 4.8 from fifty.</p>
+        </details>
+        <details>
+          <summary>Which network does AgentRep use?</summary>
+          <p>BNB Chain mainnet (chain 56). Attesting costs a small amount of network gas, paid in the chain's native token.</p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div>
+        <p class="footer-brand">AgentRep</p>
+        <p class="footer-note">On-chain reputation for AI agents. Built for the Agent ID Hackathon.</p>
+      </div>
+      <nav class="footer-links" aria-label="Footer">
+        <a id="footerContractLink" href="#" target="_blank" rel="noopener">Contract on BscScan</a>
+        <a id="footerGithubLink" href="#" target="_blank" rel="noopener">GitHub</a>
+        <a href="#/how">How it works</a>
+      </nav>
+    </div>
+    <div class="wrap footer-disclaimer">
+      <p>Attestations are opinions recorded on-chain, not financial advice. Attesting earns no reward or return. AgentRep is an independent project and is not affiliated with any wallet or chain operator.</p>
+    </div>
+  </footer>
+
+  <script src="https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.umd.min.js" crossorigin="anonymous"></script>
+  <script src="js/config.js"></script>
+  <script src="js/abi.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
