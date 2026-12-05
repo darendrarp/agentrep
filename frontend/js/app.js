@@ -24,6 +24,7 @@
 
   /* ---------------- providers / contracts ---------------- */
   let readProvider = null;
+  let logProviders = []; // one JsonRpcProvider per RPC endpoint, primary first
   let readContract = null; // AgentRep (read-only)
   let agentIdContract = null; // Agent ID (read-only, holder check)
   let browserProvider = null;
@@ -35,7 +36,23 @@
       );
       return false;
     }
-    readProvider = new ethers.JsonRpcProvider(CONFIG.RPC_URL);
+    // Primary RPC + fallbacks (see config.js). eth_call reads go
+    // through a FallbackProvider so one rate-limited endpoint does
+    // not break the page; eth_getLogs uses logProviders directly
+    // because range limits differ per endpoint.
+    const rpcUrls = [CONFIG.RPC_URL, ...(CONFIG.RPC_FALLBACKS || [])];
+    // Per-request timeout so a hung endpoint fails over in seconds
+    // instead of stalling the page (ethers' default is minutes).
+    logProviders = rpcUrls.map((u) => {
+      const req = new ethers.FetchRequest(u);
+      req.timeout = CONFIG.RPC_TIMEOUT_MS || 12000;
+      return new ethers.JsonRpcProvider(req);
+    });
+    readProvider = new ethers.FallbackProvider(
+      logProviders.map((p, i) => ({ provider: p, priority: i + 1, stallTimeout: 4000 })),
+      undefined,
+      { quorum: 1 }
+    );
     agentIdContract = new ethers.Contract(
       CONFIG.AGENT_ID_CONTRACT,
       AGENT_ID_ABI,
@@ -495,50 +512,141 @@
   }
 
   /* ---------------- event scanning (shared by leaderboard + profile) ---------------- */
-  // Scans Attested / AttestationUpdated / AttestationRevoked logs in
-  // chunks, newest-first aggregation happens in the callers.
-  async function loadAllEvents(onProgress) {
-    if (state.eventsCache) return state.eventsCache.events;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // One eth_getLogs range across the RPC list: try each provider
+  // in order; if a provider rejects the range as too large or
+  // rate-limited, halve the range and recurse (down to
+  // LOG_MIN_CHUNK). Whole-range failures retry with backoff.
+  async function getLogsRange(address, topics, start, end) {
+    let lastErr = null;
+    for (let attempt = 0; attempt <= CONFIG.LOG_RETRIES; attempt++) {
+      for (const provider of logProviders) {
+        try {
+          return await provider.getLogs({
+            address,
+            topics,
+            fromBlock: start,
+            toBlock: end,
+          });
+        } catch (err) {
+          lastErr = err;
+          const msg = String((err && err.message) || err).toLowerCase();
+          const rangeRejected =
+            msg.includes("-32005") ||
+            msg.includes("limit exceeded") ||
+            msg.includes("range") ||
+            msg.includes("too many") ||
+            msg.includes("response size") ||
+            msg.includes("more than");
+          if (rangeRejected && end - start + 1 > CONFIG.LOG_MIN_CHUNK) {
+            const mid = start + Math.floor((end - start) / 2);
+            const left = await getLogsRange(address, topics, start, mid);
+            const right = await getLogsRange(address, topics, mid + 1, end);
+            return left.concat(right);
+          }
+        }
+      }
+      if (attempt < CONFIG.LOG_RETRIES) await sleep(600 * (attempt + 1));
+    }
+    throw lastErr || new Error("eth_getLogs failed on all RPC endpoints");
+  }
+
+  // Scans Attested / AttestationUpdated / AttestationRevoked logs
+  // for one block range, chunks fetched in parallel.
+  async function scanRange(from, to, onProgress) {
     const iface = new ethers.Interface(AGENT_REP_ABI);
     const topics = [
       ethers.id("Attested(address,address,uint8,uint8,string,uint256)"),
       ethers.id("AttestationUpdated(address,address,uint8,uint8,string,uint256)"),
       ethers.id("AttestationRevoked(address,address,uint256)"),
     ];
-    const latest = await readProvider.getBlockNumber();
-    const from = CONFIG.DEPLOY_BLOCK || 0;
+    const ranges = [];
+    for (let s = from; s <= to; s += CONFIG.LOG_CHUNK_BLOCKS) {
+      ranges.push([s, Math.min(s + CONFIG.LOG_CHUNK_BLOCKS - 1, to)]);
+    }
     const events = [];
-    for (let start = from; start <= latest; start += CONFIG.LOG_CHUNK_BLOCKS) {
-      const end = Math.min(start + CONFIG.LOG_CHUNK_BLOCKS - 1, latest);
-      if (onProgress) onProgress(start, end, latest);
-      const logs = await readProvider.getLogs({
-        address: CONFIG.CONTRACT_ADDRESS,
-        topics: [topics],
-        fromBlock: start,
-        toBlock: end,
-      });
-      for (const log of logs) {
-        try {
-          const parsed = iface.parseLog(log);
-          if (!parsed) continue;
-          events.push({
-            name: parsed.name,
-            attester: ethers.getAddress(parsed.args.attester),
-            target: ethers.getAddress(parsed.args.target),
-            score: parsed.args.score !== undefined ? Number(parsed.args.score) : null,
-            category: parsed.args.category !== undefined ? Number(parsed.args.category) : null,
-            comment: parsed.args.comment || "",
-            timestamp: parsed.args.timestamp !== undefined ? Number(parsed.args.timestamp) : null,
-            blockNumber: log.blockNumber,
-            txHash: log.transactionHash,
-          });
-        } catch (err) {
-          console.warn("Could not parse log:", log, err);
+    let cursor = 0;
+    async function worker() {
+      while (cursor < ranges.length) {
+        const [start, end] = ranges[cursor++];
+        const logs = await getLogsRange(CONFIG.CONTRACT_ADDRESS, [topics], start, end);
+        for (const log of logs) {
+          try {
+            const parsed = iface.parseLog(log);
+            if (!parsed) continue;
+            events.push({
+              name: parsed.name,
+              attester: ethers.getAddress(parsed.args.attester),
+              target: ethers.getAddress(parsed.args.target),
+              score: parsed.args.score !== undefined ? Number(parsed.args.score) : null,
+              category: parsed.args.category !== undefined ? Number(parsed.args.category) : null,
+              comment: parsed.args.comment || "",
+              timestamp: parsed.args.timestamp !== undefined ? Number(parsed.args.timestamp) : null,
+              blockNumber: log.blockNumber,
+              txHash: log.transactionHash,
+            });
+          } catch (err) {
+            console.warn("Could not parse log:", log, err);
+          }
         }
+        if (onProgress) onProgress(start, end, to);
       }
     }
+    const workers = [];
+    const parallel = Math.min(CONFIG.LOG_PARALLEL || 1, ranges.length);
+    for (let i = 0; i < parallel; i++) workers.push(worker());
+    await Promise.all(workers);
+    return events;
+  }
+
+  // Loads all AgentRep events: starts from the bundled verified
+  // snapshot (js/snapshot.js, built from tx receipts), scans only
+  // the tail after it live, and verifies the merged current count
+  // against totalAttestations(). The count check catches endpoints
+  // that return incomplete logs (e.g. empty results under rate
+  // limiting): on mismatch it falls back to a full scan, and only
+  // renders when the numbers provably agree.
+  async function loadAllEvents(onProgress) {
+    if (state.eventsCache) return state.eventsCache.events;
+    const latest = await readProvider.getBlockNumber();
+    const total = readContract ? Number(await readContract.totalAttestations()) : null;
+    const fullFrom = CONFIG.SCAN_START_BLOCK || CONFIG.DEPLOY_BLOCK || 0;
+    const snap = window.AGENTREP_SNAPSHOT;
+    let events = null;
+
+    if (snap && Array.isArray(snap.events) && snap.throughBlock >= fullFrom) {
+      events = snap.events.slice();
+      const tailFrom = snap.throughBlock + 1;
+      if (tailFrom <= latest) {
+        try {
+          events = events.concat(await scanRange(tailFrom, latest, onProgress));
+        } catch (err) {
+          // Tail scan failed: the snapshot alone is provably
+          // complete iff its current count equals the live total.
+          if (total === null || currentAttestations(events).length !== total) throw err;
+        }
+      }
+    } else {
+      events = await scanRange(fullFrom, latest, onProgress);
+    }
+
+    if (total !== null && currentAttestations(events).length !== total) {
+      const full = await scanRange(fullFrom, latest, onProgress);
+      if (currentAttestations(full).length === total) {
+        events = full;
+      } else {
+        throw new Error(
+          "event scan incomplete: found " +
+            currentAttestations(full).length +
+            " current attestation(s) but the contract reports " +
+            total
+        );
+      }
+    }
+
     events.sort((a, b) => a.blockNumber - b.blockNumber);
-    state.eventsCache = { events, fromBlock: from, toBlock: latest, fetchedAt: Date.now() };
+    state.eventsCache = { events, fromBlock: fullFrom, toBlock: latest, fetchedAt: Date.now() };
     return events;
   }
 
@@ -646,7 +754,7 @@
       loadingEl.hidden = true;
       table.hidden = false;
       note.hidden = false;
-      note.textContent = `Ranked by average score, then by attestation count. Built from ${events.length} on-chain event(s) scanned from block ${CONFIG.DEPLOY_BLOCK.toLocaleString()}.`;
+      note.textContent = `Ranked by average score, then by attestation count. Built from ${events.length} on-chain event(s) (verified snapshot + live scan, checked against the contract total).`;
       refreshBtn.hidden = false;
       state.leaderboardLoaded = true;
     } catch (err) {
